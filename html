@@ -1,0 +1,869 @@
+import { useState, useEffect, useRef, useCallback } from "react";
+
+// ══════════════════════════════════════════════
+//  AUDIO ENGINE
+// ══════════════════════════════════════════════
+let _ctx = null;
+const AC = () => { if (!_ctx) _ctx = new (window.AudioContext || window.webkitAudioContext)(); return _ctx; };
+const tone = (f, d, type = "sine", v = 0.3) => {
+  try {
+    const c = AC(), o = c.createOscillator(), g = c.createGain();
+    o.connect(g); g.connect(c.destination);
+    o.frequency.value = f; o.type = type;
+    g.gain.setValueAtTime(v, c.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.001, c.currentTime + d);
+    o.start(); o.stop(c.currentTime + d);
+  } catch (_) {}
+};
+const noise = (d, v = 0.15) => {
+  try {
+    const c = AC(), buf = c.createBuffer(1, c.sampleRate * d, c.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+    const src = c.createBufferSource(), g = c.createGain();
+    src.buffer = buf; src.connect(g); g.connect(c.destination);
+    g.gain.setValueAtTime(v, c.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.001, c.currentTime + d);
+    src.start();
+  } catch (_) {}
+};
+const SFX = {
+  correct: () => { tone(523, .12); setTimeout(() => tone(659, .12), 130); setTimeout(() => tone(784, .35), 260); },
+  wrong: () => { tone(220, .25, "sawtooth"); setTimeout(() => tone(160, .25, "sawtooth"), 220); },
+  tick: () => tone(900, .04, "square", .08),
+  applause: () => [0, 80, 160, 240, 320].forEach(d => setTimeout(() => noise(.35), d)),
+  suspense: () => [0,180,360,540,720,900,1080,1260].forEach((d, i) => setTimeout(() => tone(90 + i * 18, .28, "sawtooth", .07), d)),
+  wheelSpin: dur => { const iv = setInterval(() => tone(700, .04, "square", .06), 55); setTimeout(() => clearInterval(iv), dur); },
+};
+
+// ══════════════════════════════════════════════
+//  DATA
+// ══════════════════════════════════════════════
+const TEAMS = ["🔴 Đội 1", "🔵 Đội 2", "🟢 Đội 3", "🟡 Đội 4"];
+
+const G1 = [
+  { emojis: ["🧳", "🪨"], hints: ["Khách du lịch", "Hạt sạn"], answer: "KHÁCH SẠN", mc: "Nhìn hình gợi ý này, đội nào bắt được từ khóa đầu tiên nào?" },
+  { emojis: ["🔔", "🎊"], hints: ["Cái chuông", "Lễ hội"], answer: "LỄ TÂN", mc: "Đây là một bộ phận rất quan trọng trong các khách sạn đó nha!" },
+  { emojis: ["📺", "⚖️"], hints: ["Thời sự", "Kiện cáo"], answer: "SỰ KIỆN", mc: "Câu số 3 sẽ dành cho người nhanh nhạy nhất" },
+  { emojis: ["🍴", "🍽️"], hints: ["Dao nĩa", "Bàn ăn"], answer: "NHÀ HÀNG", mc: "Câu số 4 sẽ dành cho đội nào thật tinh mắt và thật nhanh tay!" },
+  { emojis: ["📛", "😊"], hints: ["Tấm biển xin chào", "Nụ cười"], answer: "CHÀO ĐÓN", mc: "Đây là một cử chỉ vô cùng quan trọng để tạo điểm nhấn riêng cho khách sạn" },
+  { emojis: ["🚩", "🐴"], hints: ["Lá cờ", "Cá ngựa"], answer: "CỜ CÁ NGỰA", mc: "Đây là một trò chơi tuổi thơ của nhiều người!" },
+  { emojis: ["🐴", "🛡️"], hints: ["Con ngựa", "Áo giáp"], answer: "THÁNH GIÓNG", mc: "Đây là câu chuyện dân gian vô cùng nổi tiếng với thiếu nhi" },
+  { emojis: ["⛰️", "🚢"], hints: ["Núi đá", "Con thuyền"], answer: "HẠ LONG", mc: "Đây là một điểm đến vô cùng nổi tiếng ở Việt Nam" },
+  { emojis: ["🌊", "🏠"], hints: ["Biển", "Căn phòng"], answer: "HẢI PHÒNG", mc: "Đây là một điểm đến vô cùng nổi tiếng với hoa phượng" },
+  { emojis: ["🏺", "🖤"], hints: ["Cái lọ", "Nhọ nồi"], answer: "LỌ LEM", mc: "Đây là một câu chuyện cổ tích rất nổi tiếng" },
+  { emojis: ["⛰️", "👹"], hints: ["Núi", "Yêu tinh"], answer: "SƠN TINH", mc: "Đây là tên của người dành được công chúa" },
+  { emojis: ["⚔️", "👩", "🏠", "👊"], hints: ["Giặc", "Đàn bà", "Ngôi nhà", "Đánh"], answer: "GIẶC ĐẾN NHÀ ĐÀN BÀ CŨNG ĐÁNH", mc: "Đây là một câu nói về sức mạnh người phụ nữ thời chiến" },
+  { emojis: ["📱", "💬"], hints: ["Gọi điện", 'Chữ "Alo Vũ à Vũ"'], answer: "ĐỘ MIXI", mc: "Đây là một streamer rất nổi tiếng" },
+  { emojis: ["💪", "💨"], hints: ["Ông già cơ bắp", "Gió"], answer: "ÔNG MẠNH THẮNG THẦN GIÓ", mc: "Đây là một truyện ngụ ngôn kết hợp cổ tích" },
+];
+
+const G2_WORDS = [
+  "Nghe điện thoại", "Con khỉ", "Quét nhà", "Con mèo", "Xịt nước hoa",
+  "Hải cẩu", "Xem đồng hồ", "Con rắn", "Ca hát", "Michael Jackson",
+  "Mở gói đồ ăn vặt", "Mở nắp chai nước", "Hòa thượng", "Múa quạt", "Đếm tiền",
+];
+
+const G3_ITEMS = [
+  { label: "Thủ đô VN", question: "Thủ đô của Việt Nam là gì?", answer: "HÀ NỘI", type: "q" },
+  { label: "Vịnh đá Quảng Ninh", question: "Vịnh nổi tiếng ở Quảng Ninh có hàng nghìn đảo đá là vịnh gì?", answer: "HẠ LONG", type: "q" },
+  { label: "Sông của Hà Nội", question: "Dòng sông gắn liền với Hà Nội là sông nào?", answer: "SÔNG HỒNG", type: "q" },
+  { label: "Hoa đỏ mùa hè", question: "Loài hoa màu đỏ rực rỡ nở vào mùa hè là hoa gì?", answer: "HOA PHƯỢNG", type: "q" },
+  { label: "Máy móc thông minh", question: "Công nghệ giúp máy móc thông minh hơn được gọi là gì?", answer: "TRÍ TUỆ NHÂN TẠO", type: "q" },
+  { label: "⭐ BONUS", question: "", answer: "+30", type: "bonus" },
+  { label: "Thời tiết cực đoan", question: "Hiện tượng thời tiết cực đoan toàn cầu hiện nay được gọi là gì?", answer: "BIẾN ĐỔI KHÍ HẬU", type: "q" },
+  { label: "Bơm máu", question: "Bộ phận trong cơ thể có chức năng bơm máu là gì?", answer: "TIM", type: "q" },
+  { label: "Thú có vú biết bay", question: "Động vật có vú duy nhất có khả năng bay thực sự là con gì?", answer: "DƠI", type: "q" },
+  { label: "Giảm rác nhựa", question: "Hành động thiết thực giúp giảm rác thải nhựa là gì?", answer: "PHÂN LOẠI RÁC", type: "q" },
+  { label: "Lớp bảo vệ Trái Đất", question: "Lớp bảo vệ Trái Đất khỏi tia UV của mặt trời là tầng gì?", answer: "TẦNG OZONE", type: "q" },
+  { label: "Hai nữ tướng", question: "Hai vị nữ tướng nổi tiếng lãnh đạo chống lại nhà Hán là ai?", answer: "HAI BÀ TRƯNG", type: "q" },
+  { label: "Anh hùng ngựa sắt", question: "Anh hùng cưỡi ngựa sắt đánh giặc trong truyền thuyết Việt Nam là ai?", answer: "THÁNH GIÓNG", type: "q" },
+  { label: "💀 PHẠT", question: "", answer: "-90", type: "penalty" },
+  { label: "Sống xanh", question: "Lối sống thân thiện với môi trường, tiết kiệm năng lượng được gọi là gì?", answer: "SỐNG XANH", type: "q" },
+];
+
+const G4 = [
+  { q: "Thủ đô Việt Nam là thành phố nào?", opts: ["Hà Nội", "Huế", "Đà Nẵng", "TP.HCM"], ans: 0 },
+  { q: "Việt Nam thuộc khu vực địa lý nào trên thế giới?", opts: ["Đông Nam Á", "Nam Á", "Đông Á", "Trung Á"], ans: 0 },
+  { q: "Vịnh Hạ Long thuộc tỉnh thành nào của Việt Nam?", opts: ["Hải Phòng", "Quảng Ninh", "Thanh Hóa", "Ninh Bình"], ans: 1 },
+  { q: "Cơ quan nào trong cơ thể người có chức năng bơm máu?", opts: ["Gan", "Tim", "Phổi", "Thận"], ans: 1 },
+  { q: "Cây xanh hấp thụ loại khí gì khi quang hợp?", opts: ["O₂", "CO₂", "N₂", "H₂"], ans: 1 },
+  { q: "Việt Nam tuyên bố độc lập vào năm nào?", opts: ["1930", "1945", "1954", "1975"], ans: 1 },
+  { q: "Ai là người đọc Tuyên ngôn Độc lập năm 1945?", opts: ["Võ Nguyên Giáp", "Phạm Văn Đồng", "Hồ Chí Minh", "Trường Chinh"], ans: 2 },
+  { q: "Chiến dịch Điện Biên Phủ lịch sử diễn ra vào năm nào?", opts: ["1945", "1954", "1968", "1975"], ans: 1 },
+  { q: "Ai là người chỉ huy chiến dịch Điện Biên Phủ?", opts: ["Trần Hưng Đạo", "Võ Nguyên Giáp", "Lý Thường Kiệt", "Nguyễn Huệ"], ans: 1 },
+  { q: "Động vật có vú nào có khả năng bay thực sự?", opts: ["Chim én", "Dơi", "Bướm", "Ong"], ans: 1 },
+  { q: "Lớp nào bảo vệ Trái Đất khỏi tia UV của mặt trời?", opts: ["Tầng ozone", "Tầng mây", "Tầng đá", "Tầng nước"], ans: 0 },
+  { q: "Cách nào hiệu quả nhất để giảm rác thải nhựa?", opts: ["Túi dùng một lần", "Vứt ngay", "Bình nước cá nhân", "Xả rác"], ans: 2 },
+  { q: "Hành động nào thể hiện văn minh khi dùng mạng xã hội?", opts: ["Chia sẻ tin chưa kiểm chứng", "Công kích cá nhân", "Kiểm tra nguồn thông tin", "Spam"], ans: 2 },
+  { q: "Công nghệ nào giúp máy móc ngày càng thông minh hơn?", opts: ["Trí tuệ nhân tạo", "Năng lượng gió", "Kênh đào số", "Thủy điện"], ans: 0 },
+  { q: "Món ăn nổi tiếng của Việt Nam làm từ bánh phở là gì?", opts: ["Bún bò", "Phở", "Cơm tấm", "Bánh cuốn"], ans: 1 },
+];
+
+// ══════════════════════════════════════════════
+//  GLOBAL STYLES
+// ══════════════════════════════════════════════
+const CSS = `
+@import url('https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Rajdhani:wght@400;500;600;700&display=swap');
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;background:#06060f;color:#fff;font-family:'Rajdhani',sans-serif;overflow-x:hidden}
+::-webkit-scrollbar{width:5px}
+::-webkit-scrollbar-track{background:rgba(255,255,255,.05)}
+::-webkit-scrollbar-thumb{background:rgba(212,175,55,.5);border-radius:3px}
+.bb{font-family:'Bebas Neue',sans-serif;letter-spacing:3px}
+.gold{color:#d4af37}
+.glass{background:rgba(255,255,255,.06);backdrop-filter:blur(12px);border:1px solid rgba(212,175,55,.25);border-radius:16px}
+.glass-dark{background:rgba(0,0,0,.45);backdrop-filter:blur(16px);border:1px solid rgba(212,175,55,.18);border-radius:14px}
+.btn{font-family:'Bebas Neue',sans-serif;letter-spacing:2px;border:none;border-radius:9px;cursor:pointer;transition:all .18s;display:inline-flex;align-items:center;justify-content:center;gap:8px}
+.btn:disabled{opacity:.4;cursor:not-allowed;transform:none!important}
+.bg{background:linear-gradient(135deg,#d4af37,#f5c842,#d4af37);color:#09090f;box-shadow:0 0 18px rgba(212,175,55,.4);padding:13px 30px;font-size:19px}
+.bg:hover:not(:disabled){transform:scale(1.05);box-shadow:0 0 28px rgba(212,175,55,.7)}
+.bc{background:rgba(0,255,247,.12);color:#00fff7;border:1px solid #00fff7;padding:12px 26px;font-size:17px;box-shadow:0 0 8px rgba(0,255,247,.15)}
+.bc:hover:not(:disabled){background:rgba(0,255,247,.22);box-shadow:0 0 18px rgba(0,255,247,.4)}
+.bp{background:rgba(180,79,255,.15);color:#b44fff;border:1px solid #b44fff;padding:12px 26px;font-size:17px}
+.bp:hover:not(:disabled){background:rgba(180,79,255,.28)}
+.br{background:rgba(255,60,60,.15);color:#ff5050;border:1px solid #ff5050;padding:12px 26px;font-size:17px}
+.br:hover:not(:disabled){background:rgba(255,60,60,.28)}
+.bv{background:rgba(50,255,100,.15);color:#32ff64;border:1px solid #32ff64;padding:12px 26px;font-size:17px}
+.bv:hover:not(:disabled){background:rgba(50,255,100,.28)}
+.opt{width:100%;text-align:left;padding:15px 22px;background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.14);border-radius:12px;color:#fff;font-family:'Rajdhani',sans-serif;font-size:19px;font-weight:600;cursor:pointer;transition:all .18s;display:flex;align-items:center;gap:14px}
+.opt:hover{background:rgba(255,255,255,.13);border-color:rgba(212,175,55,.5)}
+.opt.ok{background:rgba(50,255,100,.22);border-color:#32ff64;box-shadow:0 0 16px rgba(50,255,100,.3)}
+.opt.no{background:rgba(255,50,50,.22);border-color:#ff5050;animation:shake .4s}
+@keyframes float{0%,100%{transform:translateY(0)}50%{transform:translateY(-14px)}}
+@keyframes glow{0%,100%{box-shadow:0 0 18px rgba(212,175,55,.35)}50%{box-shadow:0 0 38px rgba(212,175,55,.75),0 0 58px rgba(212,175,55,.35)}}
+@keyframes pulse{0%{transform:scale(1)}50%{transform:scale(1.12)}100%{transform:scale(1)}}
+@keyframes shake{0%,100%{transform:translateX(0)}20%{transform:translateX(-10px)}40%{transform:translateX(10px)}60%{transform:translateX(-6px)}80%{transform:translateX(6px)}}
+@keyframes fadeUp{from{opacity:0;transform:translateY(28px)}to{opacity:1;transform:translateY(0)}}
+@keyframes fadeIn{from{opacity:0}to{opacity:1}}
+@keyframes spin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}
+@keyframes ptcl{0%{transform:translateY(100vh) rotate(0deg);opacity:1}100%{transform:translateY(-120px) rotate(720deg);opacity:0}}
+.ptcl{position:fixed;border-radius:50%;pointer-events:none;animation:ptcl linear infinite}
+.card-hover{transition:transform .25s,box-shadow .25s}
+.card-hover:hover{transform:translateY(-8px) scale(1.02);box-shadow:0 20px 40px rgba(212,175,55,.28)}
+.shake{animation:shake .4s}
+`;
+
+// ══════════════════════════════════════════════
+//  PARTICLES
+// ══════════════════════════════════════════════
+const PTCL_DATA = Array.from({ length: 18 }, (_, i) => ({
+  id: i,
+  sz: Math.random() * 5 + 2,
+  left: Math.random() * 100,
+  delay: Math.random() * 12,
+  dur: Math.random() * 10 + 8,
+  color: ["#d4af3788", "#00fff750", "#b44fff50", "#ffffff25"][i % 4],
+}));
+
+const Particles = () => (
+  <div style={{ position: "fixed", inset: 0, pointerEvents: "none", overflow: "hidden", zIndex: 0 }}>
+    {PTCL_DATA.map(p => (
+      <div key={p.id} className="ptcl" style={{
+        width: p.sz, height: p.sz, left: `${p.left}%`, bottom: -20,
+        background: p.color, animationDelay: `${p.delay}s`, animationDuration: `${p.dur}s`,
+      }} />
+    ))}
+  </div>
+);
+
+// ══════════════════════════════════════════════
+//  CONFETTI
+// ══════════════════════════════════════════════
+const Confetti = ({ active }) => {
+  const ref = useRef(null);
+  const animRef = useRef(null);
+  useEffect(() => {
+    if (!active || !ref.current) return;
+    const canvas = ref.current;
+    const ctx = canvas.getContext("2d");
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+    const COLORS = ["#FFD700", "#FF6B6B", "#00fff7", "#b44fff", "#32ff64", "#FFA500", "#FF69B4"];
+    const pts = Array.from({ length: 220 }, () => ({
+      x: Math.random() * canvas.width, y: Math.random() * canvas.height - canvas.height,
+      r: Math.random() * 9 + 4, color: COLORS[Math.floor(Math.random() * COLORS.length)],
+      ta: Math.random() * Math.PI * 2, ts: Math.random() * .08 + .04, sp: Math.random() * 4 + 2,
+    }));
+    const draw = () => {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      pts.forEach(p => {
+        p.y += p.sp; p.ta += p.ts;
+        const tilt = Math.sin(p.ta) * 14;
+        if (p.y > canvas.height + 10) { p.y = -15; p.x = Math.random() * canvas.width; }
+        ctx.beginPath(); ctx.lineWidth = p.r / 2; ctx.strokeStyle = p.color;
+        ctx.moveTo(p.x + tilt + p.r / 4, p.y);
+        ctx.lineTo(p.x + tilt, p.y + tilt + p.r / 4);
+        ctx.stroke();
+      });
+      animRef.current = requestAnimationFrame(draw);
+    };
+    draw();
+    return () => cancelAnimationFrame(animRef.current);
+  }, [active]);
+  if (!active) return null;
+  return <canvas ref={ref} style={{ position: "fixed", inset: 0, pointerEvents: "none", zIndex: 9999 }} />;
+};
+
+// ══════════════════════════════════════════════
+//  COUNTDOWN TIMER
+// ══════════════════════════════════════════════
+const Timer = ({ seconds, running, onDone, size = 110 }) => {
+  const [t, setT] = useState(seconds);
+  const ivRef = useRef(null);
+  useEffect(() => { setT(seconds); }, [seconds]);
+  useEffect(() => {
+    if (!running) { clearInterval(ivRef.current); return; }
+    ivRef.current = setInterval(() => {
+      setT(prev => {
+        if (prev <= 1) { clearInterval(ivRef.current); onDone?.(); return 0; }
+        if (prev <= 6) SFX.tick();
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(ivRef.current);
+  }, [running, onDone]);
+  const pct = t / seconds;
+  const R = size / 2 - 7;
+  const C = 2 * Math.PI * R;
+  const clr = t <= 10 ? "#ff4444" : t <= 20 ? "#ffaa00" : "#00fff7";
+  return (
+    <div style={{ position: "relative", width: size, height: size }}>
+      <svg width={size} height={size} style={{ transform: "rotate(-90deg)" }}>
+        <circle cx={size/2} cy={size/2} r={R} fill="none" stroke="rgba(255,255,255,.1)" strokeWidth="5" />
+        <circle cx={size/2} cy={size/2} r={R} fill="none" stroke={clr} strokeWidth="5" strokeLinecap="round"
+          strokeDasharray={`${C * pct} ${C}`} style={{ transition: "stroke-dasharray .9s linear, stroke .3s" }} />
+      </svg>
+      <div style={{
+        position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center",
+        fontFamily: "'Bebas Neue',sans-serif", fontSize: size * .36, color: clr,
+        textShadow: `0 0 18px ${clr}`, animation: t <= 5 && t > 0 ? "pulse .8s infinite" : "none",
+      }}>{t}</div>
+    </div>
+  );
+};
+
+// ══════════════════════════════════════════════
+//  SCOREBOARD
+// ══════════════════════════════════════════════
+const Scoreboard = ({ scores, onAdd }) => {
+  const sorted = [...TEAMS].sort((a, b) => (scores[b] || 0) - (scores[a] || 0));
+  const max = Math.max(1, ...TEAMS.map(t => scores[t] || 0));
+  return (
+    <div className="glass-dark" style={{ padding: "14px 16px", minWidth: 210 }}>
+      <div className="bb gold" style={{ fontSize: 17, textAlign: "center", marginBottom: 10 }}>📊 BẢNG ĐIỂM</div>
+      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        {sorted.map((team, i) => (
+          <div key={team} style={{
+            background: i === 0 && (scores[team] || 0) > 0 ? "rgba(212,175,55,.18)" : "rgba(255,255,255,.04)",
+            border: `1px solid ${i === 0 && (scores[team] || 0) > 0 ? "rgba(212,175,55,.6)" : "rgba(255,255,255,.08)"}`,
+            borderRadius: 10, padding: "10px 14px",
+            animation: i === 0 && (scores[team] || 0) > 0 ? "glow 2s infinite" : "none",
+          }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+              <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                <span style={{ fontSize: 12, opacity: .6 }}>#{i + 1}</span>
+                <span style={{ fontWeight: 700, fontSize: 15 }}>{team}</span>
+              </div>
+              <div className="bb gold" style={{ fontSize: 26 }}>{scores[team] || 0}</div>
+            </div>
+            {onAdd && (
+              <div style={{ display: "flex", gap: 4, marginTop: 6, justifyContent: "flex-end" }}>
+                {[10, 5, -5].map(pts => (
+                  <button key={pts} onClick={() => onAdd(team, pts)} style={{
+                    background: pts > 0 ? "rgba(50,255,100,.2)" : "rgba(255,60,60,.2)",
+                    border: `1px solid ${pts > 0 ? "#32ff64" : "#ff5050"}`,
+                    color: pts > 0 ? "#32ff64" : "#ff5050",
+                    borderRadius: 5, padding: "2px 7px", cursor: "pointer",
+                    fontSize: 12, fontFamily: "'Bebas Neue',sans-serif",
+                  }}>{pts > 0 ? `+${pts}` : pts}</button>
+                ))}
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+};
+
+// ══════════════════════════════════════════════
+//  HOME PAGE
+// ══════════════════════════════════════════════
+const HomePage = ({ onStart, onRules }) => (
+  <div style={{ minHeight: "100vh", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: 24, textAlign: "center", position: "relative" }}>
+    <Particles />
+    <div style={{ position: "relative", zIndex: 1, animation: "fadeUp 1s ease" }}>
+      <div style={{ fontSize: 15, letterSpacing: 10, color: "#d4af3799", marginBottom: 10 }}>✦ WELCOME TO ✦</div>
+      <h1 className="bb" style={{
+        fontSize: "clamp(52px,11vw,108px)", lineHeight: 1,
+        background: "linear-gradient(135deg,#d4af37,#fffbdd,#d4af37)",
+        WebkitBackgroundClip: "text", WebkitTextFillColor: "transparent",
+        filter: "drop-shadow(0 0 35px rgba(212,175,55,.55))", marginBottom: 6,
+      }}>END YEAR PARTY</h1>
+      <h2 className="bb" style={{
+        fontSize: "clamp(30px,6vw,62px)", color: "#00fff7",
+        textShadow: "0 0 20px #00fff7, 0 0 50px #00fff7aa", letterSpacing: 8, marginBottom: 20,
+      }}>MINI GAME</h2>
+      <p style={{ fontSize: 20, color: "rgba(255,255,255,.6)", letterSpacing: 5, marginBottom: 52, fontStyle: "italic" }}>
+        ✦ FUN · FAST · TEAMWORK ✦
+      </p>
+      <div style={{ display: "flex", gap: 16, justifyContent: "center", flexWrap: "wrap" }}>
+        <button className="btn bg" onClick={onStart} style={{ fontSize: 24, padding: "18px 52px", animation: "glow 2s infinite" }}>
+          🎮 BẮT ĐẦU
+        </button>
+        <button className="btn bc" onClick={onRules}>📋 LUẬT CHƠI</button>
+        <button className="btn bp" onClick={() => document.documentElement.requestFullscreen?.()}>⛶ FULLSCREEN</button>
+      </div>
+    </div>
+  </div>
+);
+
+// ══════════════════════════════════════════════
+//  RULES MODAL
+// ══════════════════════════════════════════════
+const RulesModal = ({ onClose }) => (
+  <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.88)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 200, padding: 20 }}>
+    <div className="glass" style={{ maxWidth: 580, width: "100%", padding: 32, animation: "fadeUp .3s ease" }}>
+      <h2 className="bb gold" style={{ fontSize: 38, textAlign: "center", marginBottom: 24 }}>LUẬT CHƠI</h2>
+      {[
+        { icon: "🖼️", title: "ĐUỔI HÌNH BẮT CHỮ", body: "Xem hình, đoán từ khóa. Đội trả lời đúng được +10 điểm. Countdown 30 giây mỗi câu." },
+        { icon: "🤝", title: "ĐOÁN Ý ĐỒNG ĐỘI", body: "Một người diễn tả để đồng đội đoán. Đúng +10, bỏ qua không bị trừ. Countdown 45 giây." },
+        { icon: "🎡", title: "CHIẾC NÓN KỲ DIỆU", body: "Quay bánh xe, nhận câu hỏi ngẫu nhiên. Ô bonus +30 điểm, ô phạt -90 điểm." },
+        { icon: "💰", title: "AI LÀ TRIỆU PHÚ", body: "Chọn đáp án A/B/C/D. Trả lời đúng +10 điểm. Sai không mất điểm." },
+      ].map(r => (
+        <div key={r.title} className="glass-dark" style={{ padding: 16, marginBottom: 12, display: "flex", gap: 16, alignItems: "flex-start" }}>
+          <span style={{ fontSize: 30, flexShrink: 0 }}>{r.icon}</span>
+          <div>
+            <div className="bb gold" style={{ fontSize: 18, marginBottom: 4 }}>{r.title}</div>
+            <div style={{ fontSize: 15, opacity: .8, lineHeight: 1.4 }}>{r.body}</div>
+          </div>
+        </div>
+      ))}
+      <button className="btn bg" onClick={onClose} style={{ width: "100%", marginTop: 8, fontSize: 20 }}>ĐÓNG</button>
+    </div>
+  </div>
+);
+
+// ══════════════════════════════════════════════
+//  GAME MENU
+// ══════════════════════════════════════════════
+const GameMenu = ({ scores, onSelect, onEnd, onReset }) => {
+  const GAMES = [
+    { id: "g1", icon: "🖼️", title: "ĐUỔI HÌNH\nBẮT CHỮ", desc: "14 câu hỏi hình ảnh gợi ý", clr: "#d4af37", glow: "rgba(212,175,55,.4)" },
+    { id: "g2", icon: "🤝", title: "ĐOÁN Ý\nĐỒNG ĐỘI", desc: "15 từ khóa mô tả + diễn xuất", clr: "#00fff7", glow: "rgba(0,255,247,.4)" },
+    { id: "g3", icon: "🎡", title: "CHIẾC NÓN\nKỲ DIỆU", desc: "15 ô may mắn trên bánh xe", clr: "#b44fff", glow: "rgba(180,79,255,.4)" },
+    { id: "g4", icon: "💰", title: "AI LÀ\nTRIỆU PHÚ", desc: "15 câu hỏi trắc nghiệm A/B/C/D", clr: "#32ff64", glow: "rgba(50,255,100,.4)" },
+  ];
+  return (
+    <div style={{ minHeight: "100vh", padding: "24px 20px 40px", position: "relative" }}>
+      <Particles />
+      <div style={{ position: "relative", zIndex: 1 }}>
+        <div style={{ textAlign: "center", marginBottom: 32 }}>
+          <h1 className="bb gold" style={{ fontSize: "clamp(32px,7vw,64px)" }}>CHỌN MINI GAME</h1>
+          <p style={{ color: "rgba(255,255,255,.5)", fontSize: 16, marginTop: 4 }}>MC chọn game để bắt đầu vòng chơi</p>
+        </div>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(230px,1fr))", gap: 20, maxWidth: 1040, margin: "0 auto 32px" }}>
+          {GAMES.map(g => (
+            <div key={g.id} className="glass card-hover" style={{ padding: 30, textAlign: "center", cursor: "pointer", borderColor: `${g.clr}35` }} onClick={() => onSelect(g.id)}>
+              <div style={{ fontSize: 58, marginBottom: 14, animation: "float 3s ease-in-out infinite" }}>{g.icon}</div>
+              <h2 className="bb" style={{ fontSize: 26, color: g.clr, textShadow: `0 0 12px ${g.glow}`, whiteSpace: "pre-line", marginBottom: 8 }}>{g.title}</h2>
+              <p style={{ color: "rgba(255,255,255,.55)", fontSize: 15, marginBottom: 20 }}>{g.desc}</p>
+              <button className="btn bg" onClick={e => { e.stopPropagation(); onSelect(g.id); }} style={{ fontSize: 17 }}>CHƠI NGAY</button>
+            </div>
+          ))}
+        </div>
+        <div style={{ display: "flex", gap: 16, justifyContent: "center", flexWrap: "wrap", alignItems: "flex-start" }}>
+          <Scoreboard scores={scores} />
+          <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            <button className="btn bg" onClick={onEnd} style={{ fontSize: 19 }}>🏆 XEM KẾT QUẢ</button>
+            <button className="btn br" onClick={onReset} style={{ fontSize: 17 }}>🔄 RESET ĐIỂM</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// ══════════════════════════════════════════════
+//  GAME HEADER
+// ══════════════════════════════════════════════
+const GameHeader = ({ icon, title, cur, total, onBack }) => (
+  <div style={{ display: "flex", alignItems: "center", gap: 14, marginBottom: 22, position: "relative", zIndex: 1, flexWrap: "wrap" }}>
+    <button className="btn bc" onClick={onBack} style={{ padding: "7px 14px", fontSize: 15 }}>← MENU</button>
+    <h1 className="bb gold" style={{ fontSize: "clamp(20px,4vw,30px)", flex: 1 }}>{icon} {title}</h1>
+    {total && <div style={{ color: "rgba(255,255,255,.45)", fontSize: 17, fontWeight: 700 }}>{cur + 1} / {total}</div>}
+  </div>
+);
+
+// ══════════════════════════════════════════════
+//  TEAM AWARD PANEL
+// ══════════════════════════════════════════════
+const TeamAward = ({ pts, onAward }) => (
+  <div className="glass-dark" style={{ padding: 14 }}>
+    <div className="bb gold" style={{ fontSize: 15, marginBottom: 10, textAlign: "center" }}>
+      {pts > 0 ? `✅ TRAO +${pts} ĐIỂM` : `❌ TRỪ ${Math.abs(pts)} ĐIỂM`}
+    </div>
+    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 7 }}>
+      {TEAMS.map(t => (
+        <button key={t} className={`btn ${pts > 0 ? "bv" : "br"}`} onClick={() => onAward(t)} style={{ fontSize: 14, padding: "9px 10px" }}>
+          {t}
+        </button>
+      ))}
+    </div>
+  </div>
+);
+
+// ══════════════════════════════════════════════
+//  GAME 1 — ĐUỔI HÌNH BẮT CHỮ
+// ══════════════════════════════════════════════
+const Game1 = ({ scores, onAdd, onBack }) => {
+  const [idx, setIdx] = useState(0);
+  const [run, setRun] = useState(false);
+  const [show, setShow] = useState(false);
+  const [ok, setOk] = useState(false);
+  const [shk, setShk] = useState(false);
+  const tKey = useRef(0);
+  const q = G1[idx];
+
+  const award = t => { onAdd(t, 10); SFX.correct(); SFX.applause(); setOk(true); setRun(false); };
+  const wrong = () => { SFX.wrong(); setShk(true); setTimeout(() => setShk(false), 500); };
+  const nav = d => { setIdx(i => i + d); setShow(false); setRun(false); setOk(false); tKey.current++; };
+
+  return (
+    <div style={{ minHeight: "100vh", padding: "22px 20px", display: "flex", flexDirection: "column", position: "relative" }}>
+      <Confetti active={ok} />
+      <Particles />
+      <GameHeader icon="🖼️" title="ĐUỔI HÌNH BẮT CHỮ" cur={idx} total={G1.length} onBack={onBack} />
+      <div style={{ display: "flex", gap: 20, flex: 1, position: "relative", zIndex: 1, flexWrap: "wrap", alignItems: "flex-start" }}>
+        {/* Main */}
+        <div style={{ flex: 1, minWidth: 300 }}>
+          <div className={`glass ${shk ? "shake" : ""}`} style={{ padding: 28, marginBottom: 16, animation: "fadeUp .4s ease" }}>
+            {/* MC Line */}
+            <div style={{ fontSize: 15, color: "rgba(255,255,255,.55)", fontStyle: "italic", marginBottom: 22, borderLeft: "3px solid #d4af37", paddingLeft: 14, lineHeight: 1.5 }}>
+              🎤 MC: "{q.mc}"
+            </div>
+            {/* Images */}
+            <div style={{ display: "flex", gap: 16, justifyContent: "center", flexWrap: "wrap", marginBottom: 24 }}>
+              {q.emojis.map((e, i) => (
+                <div key={i} className="glass-dark" style={{ padding: 20, textAlign: "center", borderRadius: 14, minWidth: 110, flex: 1, maxWidth: 160 }}>
+                  <div style={{ fontSize: 72, marginBottom: 8 }}>{e}</div>
+                  <div style={{ fontSize: 13, color: "rgba(255,255,255,.55)" }}>{q.hints[i]}</div>
+                </div>
+              ))}
+            </div>
+            {/* Answer */}
+            {show ? (
+              <div style={{ textAlign: "center", padding: 22, background: "rgba(212,175,55,.13)", borderRadius: 12, border: "1px solid #d4af37", animation: "fadeUp .35s ease" }}>
+                <div style={{ fontSize: 13, color: "rgba(255,255,255,.5)", marginBottom: 6 }}>ĐÁP ÁN</div>
+                <div className="bb" style={{ fontSize: "clamp(28px,6vw,54px)", color: "#d4af37", textShadow: "0 0 22px rgba(212,175,55,.6)" }}>{q.answer}</div>
+              </div>
+            ) : (
+              <div style={{ textAlign: "center", padding: 22, background: "rgba(255,255,255,.03)", borderRadius: 12, border: "1px dashed rgba(255,255,255,.18)" }}>
+                <div style={{ fontSize: 38, marginBottom: 8 }}>❓</div>
+                <div style={{ color: "rgba(255,255,255,.35)", fontSize: 15 }}>Đáp án chưa được tiết lộ</div>
+              </div>
+            )}
+          </div>
+          {/* Controls */}
+          <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 10 }}>
+            <button className="btn bc" onClick={() => { tKey.current++; setRun(true); }} style={{ flex: 1 }}>▶ BẮT ĐẦU</button>
+            <button className="btn bp" onClick={() => { setRun(false); setShow(true); }} style={{ flex: 1 }}>👁 ĐÁP ÁN</button>
+            <button className="btn br" onClick={wrong} style={{ flex: 1 }}>✗ SAI</button>
+          </div>
+          <div style={{ display: "flex", gap: 10 }}>
+            <button className="btn bg" onClick={() => nav(-1)} disabled={idx === 0} style={{ flex: 1 }}>← TRƯỚC</button>
+            <button className="btn bg" onClick={() => nav(1)} disabled={idx === G1.length - 1} style={{ flex: 1 }}>TIẾP →</button>
+          </div>
+        </div>
+        {/* Right */}
+        <div style={{ display: "flex", flexDirection: "column", gap: 16, minWidth: 215 }}>
+          <div style={{ display: "flex", justifyContent: "center" }}>
+            <Timer key={`${idx}-${tKey.current}`} seconds={30} running={run} onDone={() => { SFX.wrong(); setRun(false); }} />
+          </div>
+          <TeamAward pts={10} onAward={award} />
+          <Scoreboard scores={scores} onAdd={onAdd} />
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// ══════════════════════════════════════════════
+//  GAME 2 — ĐOÁN Ý ĐỒNG ĐỘI
+// ══════════════════════════════════════════════
+const Game2 = ({ scores, onAdd, onBack }) => {
+  const [idx, setIdx] = useState(0);
+  const [run, setRun] = useState(false);
+  const [res, setRes] = useState(null);
+  const [ok, setOk] = useState(false);
+  const tKey = useRef(0);
+  const word = G2_WORDS[idx];
+
+  const markOk = t => { if (t) onAdd(t, 10); SFX.correct(); SFX.applause(); setOk(true); setRes("ok"); setRun(false); setTimeout(() => setOk(false), 3200); };
+  const markSkip = () => { SFX.wrong(); setRes("skip"); setRun(false); };
+  const nav = d => { setIdx(i => i + d); setRes(null); setRun(false); tKey.current++; };
+
+  const borderClr = res === "ok" ? "#32ff64" : res === "skip" ? "#888" : "#00fff7";
+  const wordClr = res === "ok" ? "linear-gradient(135deg,#32ff64,#00ff8a)" : res === "skip" ? "linear-gradient(135deg,#aaa,#666)" : "linear-gradient(135deg,#00fff7,#b44fff)";
+
+  return (
+    <div style={{ minHeight: "100vh", padding: "22px 20px", display: "flex", flexDirection: "column", position: "relative" }}>
+      <Confetti active={ok} />
+      <Particles />
+      <GameHeader icon="🤝" title="ĐOÁN Ý ĐỒNG ĐỘI" cur={idx} total={G2_WORDS.length} onBack={onBack} />
+      <div style={{ display: "flex", gap: 20, flex: 1, position: "relative", zIndex: 1, flexWrap: "wrap", alignItems: "flex-start" }}>
+        {/* Main */}
+        <div style={{ flex: 1, minWidth: 300 }}>
+          <div className="glass" style={{ padding: 36, textAlign: "center", marginBottom: 18, minHeight: 220, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", border: `1px solid ${borderClr}40` }}>
+            <div style={{ fontSize: 13, color: "rgba(255,255,255,.45)", letterSpacing: 5, marginBottom: 18 }}>TỪ KHÓA</div>
+            <div className="bb" style={{
+              fontSize: "clamp(36px,9vw,76px)", lineHeight: 1.1,
+              background: wordClr, WebkitBackgroundClip: "text", WebkitTextFillColor: "transparent",
+              filter: res === "ok" ? "drop-shadow(0 0 18px rgba(50,255,100,.5))" : "drop-shadow(0 0 18px rgba(0,255,247,.35))",
+              animation: "fadeIn .3s ease",
+            }}>{word}</div>
+            {res && <div style={{ marginTop: 18, fontSize: 22, animation: "fadeUp .3s ease" }}>
+              {res === "ok" ? "✅ ĐÚNG! +10 điểm" : "⏭️ BỎ QUA"}
+            </div>}
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 14 }}>
+            <button className="btn bc" onClick={() => { tKey.current++; setRun(true); setRes(null); }}>▶ BẮT ĐẦU (45s)</button>
+            <button className="btn bp" onClick={markSkip}>⏭ BỎ QUA</button>
+          </div>
+          <div className="glass-dark" style={{ padding: 14, marginBottom: 14 }}>
+            <div className="bb gold" style={{ fontSize: 15, marginBottom: 10, textAlign: "center" }}>✅ ĐÚNG — CHỌN ĐỘI NHẬN ĐIỂM</div>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+              {TEAMS.map(t => <button key={t} className="btn bv" onClick={() => markOk(t)} style={{ fontSize: 14, padding: "9px" }}>✓ {t}</button>)}
+            </div>
+          </div>
+          <div style={{ display: "flex", gap: 10 }}>
+            <button className="btn bg" onClick={() => nav(-1)} disabled={idx === 0} style={{ flex: 1 }}>← TRƯỚC</button>
+            <button className="btn bg" onClick={() => nav(1)} disabled={idx === G2_WORDS.length - 1} style={{ flex: 1 }}>TIẾP →</button>
+          </div>
+        </div>
+        {/* Right */}
+        <div style={{ display: "flex", flexDirection: "column", gap: 16, minWidth: 215 }}>
+          <div style={{ display: "flex", justifyContent: "center" }}>
+            <Timer key={tKey.current} seconds={45} running={run} onDone={() => { SFX.wrong(); setRun(false); }} />
+          </div>
+          <Scoreboard scores={scores} onAdd={onAdd} />
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// ══════════════════════════════════════════════
+//  SPINNING WHEEL (Game 3)
+// ══════════════════════════════════════════════
+const Wheel = ({ items, onLand }) => {
+  const [rot, setRot] = useState(0);
+  const [spinning, setSpinning] = useState(false);
+  const [landed, setLanded] = useState(null);
+  const curRot = useRef(0);
+
+  const spin = () => {
+    if (spinning) return;
+    setSpinning(true); setLanded(null);
+    const n = items.length;
+    const aps = 360 / n;
+    const ti = Math.floor(Math.random() * n);
+    const target = (n - ti) * aps - aps / 2;
+    const extra = (5 + Math.floor(Math.random() * 5)) * 360;
+    const cur = curRot.current % 360;
+    let delta = ((target % 360) - cur + 720) % 360;
+    if (delta < 15) delta += 360;
+    const final = curRot.current + extra + delta;
+    curRot.current = final;
+    setRot(final);
+    SFX.wheelSpin(4600);
+    setTimeout(() => { setSpinning(false); setLanded(items[ti]); onLand(items[ti]); }, 5100);
+  };
+
+  const n = items.length, cx = 200, cy = 200, r = 175;
+  const as = (2 * Math.PI) / n;
+  const FILLS = ["#1a1040","#0d1b3e","#1a0d3e","#0d2e1a","#2e1a0d","#1a2e0d","#2e0d1a","#0d2e2e","#2e2e0d","#1a1a3e","#3e1a0d","#0d3e1a","#1a3e0d","#7a6000","#4a0d3e"];
+  const TEXT_C = ["#00fff7","#d4af37","#b44fff","#32ff64","#ff8c00","#00fff7","#d4af37","#b44fff","#32ff64","#ff8c00","#00fff7","#d4af37","#b44fff","#000","#ff8c00"];
+  const trim = s => s.length > 10 ? s.slice(0, 9) + "…" : s;
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 16 }}>
+      <div style={{ position: "relative" }}>
+        <div style={{ position: "absolute", top: -24, left: "50%", transform: "translateX(-50%)", fontSize: 32, color: "#d4af37", textShadow: "0 0 12px rgba(212,175,55,.8)", zIndex: 10 }}>▼</div>
+        <div style={{ position: "absolute", inset: -10, borderRadius: "50%", boxShadow: spinning ? "0 0 50px rgba(212,175,55,.9),0 0 90px rgba(212,175,55,.4)" : "0 0 22px rgba(212,175,55,.3)", transition: "box-shadow .4s", pointerEvents: "none" }} />
+        <svg width={400} height={400} viewBox="0 0 400 400"
+          style={{ transform: `rotate(${rot}deg)`, transition: spinning ? "transform 5.1s cubic-bezier(0.17,0.67,0.12,0.99)" : "none", borderRadius: "50%", display: "block" }}>
+          <circle cx={cx} cy={cy} r={r + 4} fill="none" stroke="#d4af37" strokeWidth="5" />
+          {items.map((item, i) => {
+            const sa = i * as - Math.PI / 2, ea = (i + 1) * as - Math.PI / 2;
+            const x1 = cx + r * Math.cos(sa), y1 = cy + r * Math.sin(sa);
+            const x2 = cx + r * Math.cos(ea), y2 = cy + r * Math.sin(ea);
+            const mid = (sa + ea) / 2;
+            const tx = cx + r * .68 * Math.cos(mid), ty = cy + r * .68 * Math.sin(mid);
+            const ang = mid * 180 / Math.PI + 90;
+            return (
+              <g key={i}>
+                <path d={`M${cx} ${cy} L${x1} ${y1} A${r} ${r} 0 0 1 ${x2} ${y2}Z`} fill={FILLS[i % FILLS.length]} stroke="#d4af37" strokeWidth="1.2" />
+                <text x={tx} y={ty} textAnchor="middle" dominantBaseline="middle" fill={TEXT_C[i % TEXT_C.length]}
+                  fontSize="10.5" fontWeight="700" fontFamily="Rajdhani,sans-serif" transform={`rotate(${ang},${tx},${ty})`}>
+                  {trim(item.label)}
+                </text>
+              </g>
+            );
+          })}
+          <circle cx={cx} cy={cy} r={32} fill="#d4af37" />
+          <circle cx={cx} cy={cy} r={26} fill="#09090f" />
+          <text x={cx} y={cy + 1} textAnchor="middle" dominantBaseline="middle" fill="#d4af37" fontSize="9.5" fontWeight="700" fontFamily="Bebas Neue,sans-serif">SPIN</text>
+        </svg>
+      </div>
+      <button className="btn bg" onClick={spin} disabled={spinning} style={{ fontSize: 22, padding: "15px 50px", animation: !spinning ? "glow 2s infinite" : "none" }}>
+        {spinning ? "🎡 ĐANG QUAY..." : "🎡 QUAY BÁNH XE!"}
+      </button>
+      {landed && (
+        <div className="glass" style={{ padding: "14px 24px", textAlign: "center", maxWidth: 380, width: "100%", animation: "fadeUp .35s ease" }}>
+          <div style={{ fontSize: 12, color: "rgba(255,255,255,.5)", marginBottom: 4 }}>KẾT QUẢ</div>
+          <div className="bb" style={{ fontSize: 26, color: landed.type === "bonus" ? "#32ff64" : landed.type === "penalty" ? "#ff5050" : "#d4af37" }}>
+            {landed.label}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+// ══════════════════════════════════════════════
+//  GAME 3 — CHIẾC NÓN KỲ DIỆU
+// ══════════════════════════════════════════════
+const Game3 = ({ scores, onAdd, onBack }) => {
+  const [cur, setCur] = useState(null);
+  const [show, setShow] = useState(false);
+  const [run, setRun] = useState(false);
+  const [ok, setOk] = useState(false);
+  const tKey = useRef(0);
+
+  const onLand = item => {
+    setCur(item); setShow(false); setRun(false); tKey.current++;
+    if (item.type === "bonus") { SFX.applause(); setOk(true); setTimeout(() => setOk(false), 3000); }
+    else if (item.type === "penalty") SFX.wrong();
+    else setTimeout(() => SFX.suspense(), 600);
+  };
+  const awardQ = t => { onAdd(t, 10); SFX.correct(); SFX.applause(); setOk(true); setTimeout(() => { setOk(false); setCur(null); }, 3000); };
+  const awardBonus = (t, pts) => {
+    onAdd(t, pts);
+    if (pts > 0) { SFX.applause(); setOk(true); setTimeout(() => { setOk(false); setCur(null); }, 3000); }
+    else { SFX.wrong(); setCur(null); }
+  };
+
+  return (
+    <div style={{ minHeight: "100vh", padding: "22px 20px", display: "flex", flexDirection: "column", position: "relative" }}>
+      <Confetti active={ok} />
+      <Particles />
+      <GameHeader icon="🎡" title="CHIẾC NÓN KỲ DIỆU" onBack={onBack} />
+      <div style={{ display: "flex", gap: 20, flex: 1, position: "relative", zIndex: 1, flexWrap: "wrap", alignItems: "flex-start", justifyContent: "center" }}>
+        <Wheel items={G3_ITEMS} onLand={onLand} />
+        <div style={{ flex: 1, minWidth: 270, display: "flex", flexDirection: "column", gap: 16 }}>
+          {/* Question panel */}
+          {cur && cur.type === "q" && (
+            <div className="glass" style={{ padding: 22, animation: "fadeUp .4s ease" }}>
+              <div style={{ fontSize: 13, color: "#00fff7aa", marginBottom: 8, letterSpacing: 3 }}>CÂU HỎI</div>
+              <div style={{ fontSize: "clamp(16px,3vw,20px)", fontWeight: 700, lineHeight: 1.45, marginBottom: 20, color: "#fff" }}>{cur.question}</div>
+              <div style={{ display: "flex", justifyContent: "center", marginBottom: 16 }}>
+                <Timer key={tKey.current} seconds={30} running={run} onDone={() => { SFX.wrong(); setRun(false); }} />
+              </div>
+              {show && (
+                <div style={{ textAlign: "center", padding: 18, background: "rgba(212,175,55,.13)", borderRadius: 12, border: "1px solid #d4af37", marginBottom: 14, animation: "fadeUp .3s ease" }}>
+                  <div style={{ fontSize: 12, color: "rgba(255,255,255,.5)", marginBottom: 4 }}>ĐÁP ÁN</div>
+                  <div className="bb" style={{ fontSize: 34, color: "#d4af37" }}>{cur.answer}</div>
+                </div>
+              )}
+              <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
+                <button className="btn bc" onClick={() => setRun(true)} style={{ flex: 1, fontSize: 15 }}>▶ BẮT ĐẦU</button>
+                <button className="btn bp" onClick={() => { setRun(false); setShow(true); }} style={{ flex: 1, fontSize: 15 }}>👁 ĐÁP ÁN</button>
+              </div>
+              <TeamAward pts={10} onAward={awardQ} />
+              <button className="btn br" onClick={() => setCur(null)} style={{ width: "100%", marginTop: 8, fontSize: 16 }}>↩ QUAY LẠI BÁNH XE</button>
+            </div>
+          )}
+          {/* Bonus/Penalty */}
+          {cur && (cur.type === "bonus" || cur.type === "penalty") && (
+            <div className="glass" style={{ padding: 24, textAlign: "center", animation: "fadeUp .4s ease" }}>
+              <div style={{ fontSize: 60, marginBottom: 8 }}>{cur.type === "bonus" ? "⭐" : "💀"}</div>
+              <div className="bb" style={{ fontSize: 42, color: cur.type === "bonus" ? "#32ff64" : "#ff5050", marginBottom: 4 }}>
+                {cur.type === "bonus" ? "BONUS!" : "PHẠT!"}
+              </div>
+              <div style={{ fontSize: 64, fontWeight: 900, color: cur.type === "bonus" ? "#32ff64" : "#ff5050", margin: "10px 0 16px" }}>
+                {cur.answer}
+              </div>
+              <div style={{ fontSize: 15, opacity: .7, marginBottom: 14 }}>Chọn đội {cur.type === "bonus" ? "nhận" : "bị trừ"} điểm:</div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                {TEAMS.map(t => (
+                  <button key={t} className={`btn ${cur.type === "bonus" ? "bv" : "br"}`} onClick={() => awardBonus(t, parseInt(cur.answer))} style={{ fontSize: 14 }}>{t}</button>
+                ))}
+              </div>
+            </div>
+          )}
+          <Scoreboard scores={scores} onAdd={onAdd} />
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// ══════════════════════════════════════════════
+//  GAME 4 — AI LÀ TRIỆU PHÚ
+// ══════════════════════════════════════════════
+const Game4 = ({ scores, onAdd, onBack }) => {
+  const [idx, setIdx] = useState(0);
+  const [sel, setSel] = useState(null);
+  const [rev, setRev] = useState(false);
+  const [run, setRun] = useState(false);
+  const [ok, setOk] = useState(false);
+  const tKey = useRef(0);
+  const q = G4[idx];
+  const LTRS = ["A", "B", "C", "D"];
+
+  const pick = i => {
+    if (rev) return;
+    setSel(i); setRev(true); setRun(false);
+    if (i === q.ans) { SFX.correct(); setOk(true); setTimeout(() => setOk(false), 3200); }
+    else SFX.wrong();
+  };
+  const nav = d => { setIdx(i => i + d); setSel(null); setRev(false); setRun(false); tKey.current++; };
+
+  const optCls = i => {
+    if (!rev) return "opt";
+    if (i === q.ans) return "opt ok";
+    if (i === sel && i !== q.ans) return "opt no";
+    return "opt";
+  };
+
+  return (
+    <div style={{ minHeight: "100vh", padding: "22px 20px", display: "flex", flexDirection: "column", position: "relative" }}>
+      <Confetti active={ok} />
+      <Particles />
+      <GameHeader icon="💰" title="AI LÀ TRIỆU PHÚ" cur={idx} total={G4.length} onBack={onBack} />
+      {/* Progress bar */}
+      <div style={{ height: 4, background: "rgba(255,255,255,.1)", borderRadius: 2, marginBottom: 18, position: "relative", zIndex: 1 }}>
+        <div style={{ height: "100%", width: `${(idx + 1) / G4.length * 100}%`, background: "linear-gradient(90deg,#d4af37,#00fff7)", borderRadius: 2, transition: "width .4s" }} />
+      </div>
+      <div style={{ display: "flex", gap: 20, flex: 1, position: "relative", zIndex: 1, flexWrap: "wrap", alignItems: "flex-start" }}>
+        {/* Main */}
+        <div style={{ flex: 1, minWidth: 300 }}>
+          <div className="glass" style={{ padding: 28, marginBottom: 16, animation: "fadeUp .4s ease" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 18 }}>
+              <div style={{ background: "linear-gradient(135deg,#d4af37,#f5c842)", color: "#000", borderRadius: 8, padding: "3px 14px", fontFamily: "'Bebas Neue',sans-serif", fontSize: 17 }}>Câu {idx + 1}</div>
+              <div style={{ fontSize: 13, color: "rgba(255,255,255,.45)" }}>Giá trị 10 điểm</div>
+            </div>
+            <div style={{ fontSize: "clamp(17px,3vw,23px)", fontWeight: 700, lineHeight: 1.45, marginBottom: 26 }}>{q.q}</div>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 11 }}>
+              {q.opts.map((opt, i) => (
+                <button key={i} className={optCls(i)} onClick={() => pick(i)}>
+                  <span className="bb" style={{ fontSize: 21, color: "#d4af37", minWidth: 28 }}>{LTRS[i]}.</span>
+                  <span style={{ flex: 1, fontSize: "clamp(15px,2.5vw,19px)" }}>{opt}</span>
+                  {rev && i === q.ans && <span style={{ fontSize: 18 }}>✓</span>}
+                  {rev && i === sel && i !== q.ans && <span style={{ fontSize: 18 }}>✗</span>}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div style={{ display: "flex", gap: 10, marginBottom: 10 }}>
+            <button className="btn bc" onClick={() => { tKey.current++; setRun(true); }} style={{ flex: 1 }}>▶ BẮT ĐẦU</button>
+            <button className="btn bp" onClick={() => { setRev(true); setRun(false); }} style={{ flex: 1 }}>👁 HIỆN ĐÁP ÁN</button>
+          </div>
+          <div style={{ display: "flex", gap: 10, marginBottom: 14 }}>
+            <button className="btn bg" onClick={() => nav(-1)} disabled={idx === 0} style={{ flex: 1 }}>← TRƯỚC</button>
+            <button className="btn bg" onClick={() => nav(1)} disabled={idx === G4.length - 1} style={{ flex: 1 }}>TIẾP →</button>
+          </div>
+          {rev && (
+            <div style={{ animation: "fadeUp .3s ease" }}>
+              <TeamAward pts={10} onAward={t => { onAdd(t, 10); SFX.applause(); }} />
+            </div>
+          )}
+        </div>
+        {/* Right */}
+        <div style={{ display: "flex", flexDirection: "column", gap: 16, minWidth: 215 }}>
+          <div style={{ display: "flex", justifyContent: "center" }}>
+            <Timer key={tKey.current} seconds={30} running={run} onDone={() => { setRun(false); SFX.wrong(); }} />
+          </div>
+          <Scoreboard scores={scores} onAdd={onAdd} />
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// ══════════════════════════════════════════════
+//  END SCREEN
+// ══════════════════════════════════════════════
+const EndScreen = ({ scores, onRestart }) => {
+  const sorted = [...TEAMS].sort((a, b) => (scores[b] || 0) - (scores[a] || 0));
+  const MED = ["🥇", "🥈", "🥉", "4️⃣"];
+  useEffect(() => { SFX.applause(); }, []);
+  return (
+    <div style={{ minHeight: "100vh", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: "24px 20px", textAlign: "center", position: "relative" }}>
+      <Confetti active={true} />
+      <Particles />
+      <div style={{ position: "relative", zIndex: 1, animation: "fadeUp 1s ease", maxWidth: 580, width: "100%" }}>
+        <div style={{ fontSize: 88, marginBottom: 8 }}>🏆</div>
+        <h1 className="bb" style={{ fontSize: "clamp(34px,8vw,68px)", background: "linear-gradient(135deg,#d4af37,#fffbdd,#d4af37)", WebkitBackgroundClip: "text", WebkitTextFillColor: "transparent", marginBottom: 8, filter: "drop-shadow(0 0 28px rgba(212,175,55,.5))" }}>KẾT QUẢ CUỐI CÙNG</h1>
+        <div style={{ display: "flex", flexDirection: "column", gap: 12, margin: "28px 0" }}>
+          {sorted.map((team, i) => (
+            <div key={team} className="glass" style={{
+              padding: "18px 24px", display: "flex", alignItems: "center", gap: 18,
+              borderColor: i === 0 ? "rgba(212,175,55,.7)" : "rgba(255,255,255,.1)",
+              animation: `fadeUp ${.15 + i * .12}s ease`,
+              transform: i === 0 ? "scale(1.04)" : "scale(1)",
+              background: i === 0 ? "rgba(212,175,55,.12)" : "rgba(255,255,255,.05)",
+            }}>
+              <span style={{ fontSize: 38 }}>{MED[i]}</span>
+              <div style={{ flex: 1, textAlign: "left" }}>
+                <div style={{ fontWeight: 700, fontSize: 20 }}>{team}</div>
+              </div>
+              <div className="bb" style={{ fontSize: 48, color: i === 0 ? "#d4af37" : "#fff", textShadow: i === 0 ? "0 0 22px rgba(212,175,55,.65)" : "none" }}>
+                {scores[team] || 0}
+              </div>
+              <div style={{ fontSize: 15, color: "rgba(255,255,255,.45)" }}>điểm</div>
+            </div>
+          ))}
+        </div>
+        <p style={{ fontSize: "clamp(15px,3vw,20px)", color: "rgba(255,255,255,.65)", letterSpacing: 3, marginBottom: 30, lineHeight: 1.6 }}>
+          🎊 THANK YOU FOR JOINING<br />END YEAR PARTY 🎊
+        </p>
+        <button className="btn bg" onClick={onRestart} style={{ fontSize: 22, padding: "16px 48px" }}>🔄 CHƠI LẠI</button>
+      </div>
+    </div>
+  );
+};
+
+// ══════════════════════════════════════════════
+//  MAIN APP
+// ══════════════════════════════════════════════
+const INIT_SCORES = Object.fromEntries(TEAMS.map(t => [t, 0]));
+
+export default function App() {
+  const [page, setPage] = useState("home");
+  const [showRules, setShowRules] = useState(false);
+  const [scores, setScores] = useState(INIT_SCORES);
+
+  const addPts = useCallback((team, pts) => {
+    setScores(prev => ({ ...prev, [team]: Math.max(0, (prev[team] || 0) + pts) }));
+  }, []);
+
+  const reset = () => setScores(INIT_SCORES);
+  const props = { scores, onAdd: addPts, onBack: () => setPage("menu") };
+
+  return (
+    <>
+      <style>{CSS}</style>
+      {showRules && <RulesModal onClose={() => setShowRules(false)} />}
+      {page === "home" && <HomePage onStart={() => setPage("menu")} onRules={() => setShowRules(true)} />}
+      {page === "menu" && <GameMenu scores={scores} onSelect={setPage} onEnd={() => setPage("end")} onReset={reset} />}
+      {page === "g1" && <Game1 {...props} />}
+      {page === "g2" && <Game2 {...props} />}
+      {page === "g3" && <Game3 {...props} />}
+      {page === "g4" && <Game4 {...props} />}
+      {page === "end" && <EndScreen scores={scores} onRestart={() => { reset(); setPage("home"); }} />}
+    </>
+  );
+}
